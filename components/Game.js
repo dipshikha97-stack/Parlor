@@ -1,6 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { entriesForTab, tabCount } from "../lib/logview.js";
+
+const LOG_TABS = [
+  ["all", "All"],
+  ["yes", "Yes"],
+  ["no", "No"],
+  ["irr", "Irrelevant"],
+];
+
+const OPEN_MESSAGE = "This story is already open.";
 
 const STARTERS = [
   "Could this really happen?",
@@ -404,7 +414,8 @@ export default function Game() {
       <details className="rules">
         <summary>How a round works</summary>
         <ul>
-          <li>Yes — true in the story. No — it isn’t. Irrelevant — it doesn’t matter, so drop that thread.</li>
+          <li>Yes — true in the story, including who people are to each other. No — it isn’t.</li>
+          <li>Irrelevant — the story never settles it, so drop that thread. A fact in the solution is never irrelevant.</li>
           <li>Now and then the host adds “and that’s important,” or answers Close.</li>
           <li>Ask one thing at a time. Two claims at once get sent back.</li>
           <li>When you can tell the whole story, guess. Giving up opens the ending for everyone at the table.</li>
@@ -425,8 +436,15 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
   const [guessOpen, setGuessOpen] = useState(false);
   const [giveUpOpen, setGiveUpOpen] = useState(false);
   const [copied, setCopied] = useState("");
+  const [logTab, setLogTab] = useState("all");
   const scrollRef = useRef(null);
   const seen = useRef(0);
+
+  const open = Boolean(room.solution);
+
+  useEffect(() => {
+    if (open) setError((current) => (current === OPEN_MESSAGE ? "" : current));
+  }, [open]);
 
   useEffect(() => {
     if (room.log.length > seen.current && seen.current > 0) {
@@ -449,6 +467,31 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
     setCopied(label);
   }
 
+  function scrollLog(edge) {
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({
+      top: edge === "top" ? 0 : el.scrollHeight,
+      behavior: reduce ? "auto" : "smooth",
+    });
+  }
+
+  async function quietIfOpen(err) {
+    if (err.message !== OPEN_MESSAGE) {
+      setError(err.message);
+      return;
+    }
+    try {
+      const query = playerId ? `?playerId=${encodeURIComponent(playerId)}` : "";
+      const next = await api(`/api/rooms/${room.code}${query}`);
+      setRoom(next);
+      setError(next.solution ? "" : err.message);
+    } catch (inner) {
+      setError(inner.message);
+    }
+  }
+
   async function sendQuestion(event) {
     event.preventDefault();
     if (!draft.trim() || pending) return;
@@ -462,7 +505,7 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
       setRoom(next);
       setDraft("");
     } catch (err) {
-      setError(err.message);
+      await quietIfOpen(err);
     } finally {
       setPending(false);
     }
@@ -481,7 +524,7 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
       setGuess("");
       setGuessOpen(false);
     } catch (err) {
-      setError(err.message);
+      await quietIfOpen(err);
     } finally {
       setPending(false);
     }
@@ -496,7 +539,7 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
         body: JSON.stringify({ playerId }),
       }));
     } catch (err) {
-      setError(err.message);
+      await quietIfOpen(err);
     } finally {
       setPending(false);
     }
@@ -512,7 +555,7 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
       }));
       setGiveUpOpen(false);
     } catch (err) {
-      setError(err.message);
+      await quietIfOpen(err);
     } finally {
       setPending(false);
     }
@@ -537,8 +580,9 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
   }
 
   const hintsLeft = room.puzzle.hintCount - room.puzzle.hintsUsed;
-  const open = Boolean(room.solution);
   const link = typeof location !== "undefined" ? `${location.origin}/?room=${room.code}` : "";
+  const visible = entriesForTab(room.log, logTab);
+  const showError = error && !(error === OPEN_MESSAGE && open);
 
   return (
     <main className="room">
@@ -567,7 +611,26 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
             {storyOpen ? "Fold the story" : "Show the story"}
           </button>
         </article>
-        {room.log.length === 0 && (
+        <div className="log-tabs" role="tablist" aria-label="Question log">
+          {LOG_TABS.map(([id, label]) => {
+            const selected = logTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`log-tab-${id}`}
+                className={selected ? "on" : ""}
+                onClick={() => setLogTab(id)}
+              >
+                {label}
+                <span className="tab-count">{tabCount(room.log, id)}</span>
+              </button>
+            );
+          })}
+        </div>
+        {room.log.length === 0 && logTab === "all" && (
           <div className="empty-log">
             <p>Ask one yes-or-no question. The host will not explain — only answer.</p>
             {room.you && (
@@ -581,8 +644,11 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
             )}
           </div>
         )}
+        {logTab !== "all" && visible.length === 0 && (
+          <p className="empty-log">Nothing in this pile yet.</p>
+        )}
         <div className="log" aria-live="polite">
-          {room.log.map((entry, index) => (
+          {visible.map((entry, index) => (
             <LogEntry key={`${entry.at}-${index}`} entry={entry} />
           ))}
         </div>
@@ -597,8 +663,16 @@ function Room({ room, setRoom, playerId, name, setName, onLeave, onJoined }) {
         )}
         <p className="credit">Inspired by lateralthinkingpuzzle.org. Retold, not copied.</p>
       </div>
+      <div className="jumps">
+        <button type="button" className="jump" data-testid="jump-top" aria-label="Scroll to top" onClick={() => scrollLog("top")}>
+          <span aria-hidden="true">↑</span>
+        </button>
+        <button type="button" className="jump" data-testid="jump-bottom" aria-label="Scroll to bottom" onClick={() => scrollLog("bottom")}>
+          <span aria-hidden="true">↓</span>
+        </button>
+      </div>
       <div className="dock">
-        {error && (
+        {showError && (
           <div className="alert" role="alert">
             <p>{error}</p>
           </div>

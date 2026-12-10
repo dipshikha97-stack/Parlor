@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
@@ -47,7 +48,9 @@ try {
   await waitForReady(server);
   await mkdir(out, { recursive: true });
   const browser = await puppeteer.launch({
-    executablePath: "/usr/bin/google-chrome",
+    executablePath: [process.env.CHROME_PATH, "/usr/bin/google-chrome", "/usr/local/bin/google-chrome"].find(
+    (candidate) => candidate && existsSync(candidate),
+  ),
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
